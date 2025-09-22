@@ -1,0 +1,188 @@
+---------------------------------------------------------------------------------------
+-- Top 5 longest tracks
+-- * Track ID
+-- * Track name
+-- * Album title
+-- * Time (minutes, seconds, milliseconds as human-friendly label)
+
+--
+CREATE FUNCTION pad_zeroes(INT, INT) RETURNS VARCHAR AS $$
+	SELECT RIGHT(CONCAT('000', CAST($1 AS VARCHAR)), $2);
+$$ LANGUAGE SQL;
+
+WITH 
+tracks_ranked_by_length AS
+(
+	SELECT
+		track_id,
+		RANK() OVER(
+					ORDER BY milliseconds DESC
+				   )
+		AS long_rank
+	FROM
+		track
+)
+SELECT
+	track_id AS "Track ID",
+	CASE WHEN album_id IS NULL
+		 THEN '[--- No album ---]'
+		 ELSE title
+		 END
+	AS "Album title",
+	name AS "Track name",
+	milliseconds,
+	CONCAT_WS(':',
+				pad_zeroes( (milliseconds % (1000*60*60*24)) / (1000*60*60) % 24, 2),
+				pad_zeroes( (milliseconds % (1000*60*60)) / (1000*60), 2),
+				pad_zeroes( (milliseconds % (1000*60*60)) % (1000*60) / 1000, 2),
+				pad_zeroes( (milliseconds % (1000*60*60)) % (1000*60) % 1000, 3)
+			 )
+	AS "Track length (hh:mm:ss:ms)"
+FROM
+	track
+		JOIN tracks_ranked_by_length USING(track_id)
+			LEFT JOIN album USING(album_id)
+WHERE
+	long_rank < 6
+---------------------------------------------------------------------------------------
+-- All genres providing revenue of top 3 values
+-- * Genre Name
+-- * Revenue value
+-- * Rank
+
+--
+WITH 
+genres_ranked_by_revenue AS
+(
+	SELECT
+		genre.name AS genre_name,
+		SUM(invoice_line.unit_price * quantity) AS revenue,
+		RANK() OVER(
+					ORDER BY SUM(invoice_line.unit_price * quantity) DESC
+				   )
+		AS genre_rank
+	FROM
+		invoice_line
+			JOIN track USING(track_id)
+				JOIN genre USING(genre_id)
+	GROUP BY
+		genre.name
+)
+SELECT
+	genre_name AS "Genre Name",
+	revenue AS "Revenue value",
+	genre_rank AS "Rank"
+FROM
+	genres_ranked_by_revenue
+WHERE
+	genre_rank < 4
+
+---------------------------------------------------------------------------------------
+-- All customers whose revenue is within top 3 positions
+-- * Customer Id
+-- * Customer full name 
+-- * Revenue value
+
+--
+-- All customers whose revenue is within top 3 positions
+-- * Customer Id
+-- * Customer full name 
+-- * Revenue value
+
+WITH 
+revenue_ranked_by_customers AS
+(
+	SELECT
+		customer_id,
+		CONCAT(first_name, ' ', last_name) AS full_name,
+		SUM(total) AS revenue,
+		RANK() OVER(
+					ORDER BY SUM(total)
+				   )
+		AS customer_position
+	FROM
+		customer
+			JOIN invoice USING(customer_id)
+	GROUP BY
+		customer_id
+)
+SELECT
+	customer_id AS "Customer Id",
+	full_name AS "Customer full name",
+	revenue AS "Revenue value"
+FROM
+	revenue_ranked_by_customers
+WHERE
+	customer_position < 4
+
+---------------------------------------------------------------------------------------
+-- All billing countries having maximal number of invoices
+-- * Country name
+-- * Number of invoices
+
+--
+WITH 
+invoices_by_countries AS
+(
+	SELECT
+		billing_country,
+		COUNT(*) AS invoices_quantity,
+		MAX(COUNT(*)) OVER() AS max_invoices_quantity
+	FROM
+		invoice
+	GROUP BY
+		billing_country
+	ORDER BY
+		COUNT(*) DESC
+)
+SELECT
+	billing_country AS "Country name",
+	invoices_quantity AS "Number of invoices"
+FROM
+	invoices_by_countries 
+WHERE
+	invoices_quantity = max_invoices_quantity
+
+---------------------------------------------------------------------------------------
+-- All employees whose supported customers provide 80% of the total revenue 
+-- according to Pareto rule (minimal number of the customers)
+-- * Employee full name
+-- * Revenue from supported customers
+
+--
+WITH 
+revenue_by_customers AS
+(
+	SELECT
+		customer_id,
+		support_rep_id,
+		SUM(total) AS revenue
+	FROM
+		customer 
+			JOIN invoice USING(customer_id)
+	GROUP BY
+		customer_id, support_rep_id
+),
+cumulative_revenue_by_customers AS
+(
+	SELECT
+		*,
+		SUM(revenue) OVER(
+							ORDER BY revenue DESC, customer_id
+						 )
+		AS cumulative_revenue,
+		SUM(revenue) OVER() AS total_revenue
+	FROM
+		revenue_by_customers
+)
+SELECT
+	CONCAT(first_name, ' ', last_name) AS "Employee full name",
+	SUM(revenue) AS "Revenue from supported customers"
+FROM
+	cumulative_revenue_by_customers
+		JOIN employee ON support_rep_id = employee_id
+WHERE
+	cumulative_revenue <= total_revenue*0.8
+GROUP BY
+	CONCAT(first_name, ' ', last_name)
+	
